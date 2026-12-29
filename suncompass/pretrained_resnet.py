@@ -8,6 +8,7 @@ import torch.optim as optim
 from torch.utils.tensorboard import SummaryWriter
 import numpy as np
 
+from .dinov3 import DinoV3Regression
 from .data_loading import RegressionTaskData
 from .preprocessing import IMAGE_SIZE, Letterbox
 
@@ -98,16 +99,22 @@ class ResNetRegression(nn.Module):
 
     @staticmethod
     def load(filename: str, output_size: int = 2, input_size: Tuple[int, int] = (224, 224), fine_tune: bool = True, preprocessing="legacy"):
-        device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-        model = ResNetRegression(output_size=output_size, input_size=input_size, fine_tune=fine_tune, preprocessing=preprocessing)
-        model.load_state_dict(torch.load(filename, map_location=device, weights_only=True))
+        state = torch.load(filename, map_location="cpu", weights_only=True)
+        if any(key.startswith("dinov3.") for key in state):
+            if preprocessing != "letterbox" or output_size != 2 or input_size[0] != input_size[1]:
+                raise ValueError("DINOv3 checkpoints require square letterbox preprocessing and two outputs")
+            model = DinoV3Regression(input_size[0], pretrained=False)
+        else:
+            model = ResNetRegression(output_size=output_size, input_size=input_size,
+                                     fine_tune=fine_tune, preprocessing=preprocessing)
+        model.load_state_dict(state)
         return model
 
 
 def train_network(device, n_epochs=10, image_size=(IMAGE_SIZE, IMAGE_SIZE), *,
                   image_folder_path="example_dataset", batch_size=32, num_workers=4,
                   amp=True, seed=0, max_steps=None, weights=None, learning_rate=.001,
-                  log_dir=None):
+                  log_dir=None, backbone="resnet18"):
     """Train on shared, once-normalized letterboxes and forward/left targets."""
     import random
     device = torch.device(device)
@@ -121,7 +128,12 @@ def train_network(device, n_epochs=10, image_size=(IMAGE_SIZE, IMAGE_SIZE), *,
     regression_task = RegressionTaskData(image_folder_path=image_folder_path,
         resize_size=image_size[0], batch_size=batch_size, num_workers=num_workers, seed=seed,
         preprocessing="letterbox")
-    model = ResNetRegression(output_size=2, input_size=image_size, fine_tune=True, preprocessing="letterbox")
+    if backbone == "dinov3_convnext_tiny":
+        model = DinoV3Regression(image_size[0], pretrained=weights is None)
+    elif backbone == "resnet18":
+        model = ResNetRegression(output_size=2, input_size=image_size, fine_tune=True, preprocessing="letterbox")
+    else:
+        raise ValueError(f"Unknown backbone: {backbone}")
     if weights is not None:
         model.load_state_dict(torch.load(weights, map_location="cpu", weights_only=True))
     model.to(device).train()
@@ -167,6 +179,8 @@ def main():
     parser = argparse.ArgumentParser(description="Train SunCompass on a verified AMOS export")
     parser.add_argument("--data", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument("--backbone", choices=("resnet18", "dinov3_convnext_tiny"),
+                        default="resnet18", help="Pretrained encoder to fine-tune")
     parser.add_argument("--weights", type=Path, help="Optional initial SunCompass state dictionary")
     parser.add_argument("--image-size", type=int, default=IMAGE_SIZE, help="Square letterbox size in pixels")
     parser.add_argument("--epochs", type=int, default=10)
@@ -188,7 +202,7 @@ def main():
     receipt = verify_export(args.data)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model = train_network(args.device, args.epochs, image_size=(args.image_size, args.image_size),
-        image_folder_path=args.data,
+        image_folder_path=args.data, backbone=args.backbone,
         batch_size=args.batch_size, num_workers=args.num_workers, amp=not args.no_amp,
         seed=args.seed, max_steps=args.max_steps, weights=args.weights,
         learning_rate=args.learning_rate, log_dir=str(args.output.parent / (args.output.stem + "-tensorboard")))
