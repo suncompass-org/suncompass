@@ -125,6 +125,11 @@ def seed_worker(worker_id):
     random.seed(seed)
 
 
+def _validate_flip_probability(probability):
+    if not 0 <= probability <= 1:
+        raise ValueError("horizontal_flip_probability must be between 0 and 1")
+
+
 class RegressionImageFolder(datasets.ImageFolder):
     """
     The regression image folder is a subclass of the ImageFolder class and is designed for 
@@ -132,8 +137,11 @@ class RegressionImageFolder(datasets.ImageFolder):
     that maps image paths to their target values.
     """
     def __init__(
-        self, root: str, image_targets: Dict[str, Any], *args: Any, **kwargs: Any
+        self, root: str, image_targets: Dict[str, Any], *args: Any,
+        horizontal_flip_probability: float = 0.0, **kwargs: Any
     ) -> None:
+        _validate_flip_probability(horizontal_flip_probability)
+        self.horizontal_flip_probability = horizontal_flip_probability
         image_targets = {str(Path(path).resolve()): value for path, value in image_targets.items()}
         super().__init__(root, *args, **kwargs)
         samples = []
@@ -149,6 +157,17 @@ class RegressionImageFolder(datasets.ImageFolder):
         self.samples = self.imgs = samples
         self.targets = [value for _, value in samples]
 
+    def __getitem__(self, index):
+        image, target = super().__getitem__(index)
+        p = self.horizontal_flip_probability
+        if p and torch.rand(()).item() < p:
+            image = transforms.functional.hflip(image)
+            # Mirror the camera's left axis without changing the stored label.
+            target = target.clone() if torch.is_tensor(target) else target.copy()
+            target[1] = -target[1]
+        return image, target
+
+
 class RegressionTaskData:
     """
     This class is a wrapper for the data that is used in the regression task. It contains
@@ -161,7 +180,10 @@ class RegressionTaskData:
         crop_size: int = DEFAULT_CENTRE_CROP_SIZE,
         resize_size: int = DEFAULT_RESIZED_IMAGE_SIZE,
         *, batch_size=32, num_workers=4, seed=0, augment=True, preprocessing="legacy",
+        horizontal_flip_probability: float = 0.0,
     ) -> None:
+        _validate_flip_probability(horizontal_flip_probability)
+        self.horizontal_flip_probability = horizontal_flip_probability if augment else 0.0
         self.grayscale = grayscale
         self.image_folder_path = Path(image_folder_path).resolve()
         self.batch_size, self.num_workers, self.seed = batch_size, num_workers, seed
@@ -195,23 +217,18 @@ class RegressionTaskData:
             image_folder_path: Path,
             image_targets: Dict[str, Any],
             randomise: bool = True,
-            transform: transforms.Compose = None
+            transform: transforms.Compose = None,
+            *, horizontal_flip_probability: float = 0.0,
     ) -> torch.utils.data.DataLoader:
         """
         Builds a data loader that just will just run the model on the images in the image_folder_path
         """
-        if transform is None:
-            data = RegressionImageFolder(
-                str(image_folder_path), 
-                image_targets=image_targets,
-                transform=self.test_transforms
-            )
-        else:
-            data = RegressionImageFolder(
-                str(image_folder_path), 
-                image_targets=image_targets,
-                transform=transform
-            )
+        data = RegressionImageFolder(
+            str(image_folder_path),
+            image_targets=image_targets,
+            transform=self.test_transforms if transform is None else transform,
+            horizontal_flip_probability=horizontal_flip_probability,
+        )
         # This constructs the dataloader that actually determins how images will be loaded in batches
         dataloader = torch.utils.data.DataLoader(
             data, batch_size=self.batch_size, shuffle=randomise, num_workers=self.num_workers,
@@ -226,7 +243,10 @@ class RegressionTaskData:
         Builds the train data loader
         """
         train_targets = load_image_targets_from_csv(self.image_folder_path / 'train.csv')
-        return self.make_dataloader(self.image_folder_path / 'train', train_targets, transform=self.train_transforms)
+        return self.make_dataloader(
+            self.image_folder_path / 'train', train_targets, transform=self.train_transforms,
+            horizontal_flip_probability=self.horizontal_flip_probability,
+        )
 
     def make_testloader(
             self, 
