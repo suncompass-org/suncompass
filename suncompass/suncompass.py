@@ -96,6 +96,16 @@ class SunCompass:
         outputs_np = outputs.detach().cpu().numpy().flatten()
         return outputs_np
     
+    @torch.inference_mode()
+    def predict_heatmap(self, image: np.ndarray):
+        """Joint probability mass [height, width], zenith first and forward centred."""
+        model = self.model
+        if model.sky is None:
+            raise ValueError("A sky_heatmap checkpoint is required")
+        x = self.apply_transforms(image).to(self.device)
+        logits = model(x, preprocessed=True, return_logits=True)
+        return model.sky.maps(logits.float().softmax(-1))[0].cpu().numpy()
+
     def scan_predict(self, image: np.ndarray):
         """
         Predict the direction of the sun from an image.
