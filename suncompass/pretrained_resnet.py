@@ -121,7 +121,7 @@ def train_network(device, n_epochs=10, image_size=(IMAGE_SIZE, IMAGE_SIZE), *,
                   image_folder_path="example_dataset", batch_size=32, num_workers=4,
                   amp=True, seed=0, max_steps=None, weights=None, learning_rate=.001,
                   log_dir=None, backbone="resnet18", output_representation="regression",
-                  sky_width=72, sky_height=18, sky_sigma_deg=5.0):
+                  sky_width=72, sky_height=18, sky_sigma_deg=5.0, horizontal_flip_probability=0.0):
     """Train on shared, once-normalized letterboxes and forward/left targets."""
     import random
     device = torch.device(device)
@@ -140,7 +140,7 @@ def train_network(device, n_epochs=10, image_size=(IMAGE_SIZE, IMAGE_SIZE), *,
     torch.manual_seed(seed)
     regression_task = RegressionTaskData(image_folder_path=image_folder_path,
         resize_size=image_size[0], batch_size=batch_size, num_workers=num_workers, seed=seed,
-        preprocessing="letterbox")
+        preprocessing="letterbox", horizontal_flip_probability=horizontal_flip_probability)
     if backbone == "dinov3_convnext_tiny":
         model = DinoV3Regression(image_size[0], pretrained=weights is None, sky=sky)
     elif backbone == "resnet18":
@@ -221,11 +221,15 @@ def main():
     parser.add_argument("--batch-size", type=int, default=32)
     parser.add_argument("--num-workers", type=int, default=4)
     parser.add_argument("--max-steps", type=int, help="Bounded pipeline smoke run")
+    parser.add_argument("--horizontal-flip-probability", type=float, default=0.0,
+                        help="Training only. Mirror images and negate sun_l with this probability [0, 1].")
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--learning-rate", type=float, default=.001)
     parser.add_argument("--device", choices=("cuda", "cpu"), default="cuda")
     parser.add_argument("--no-amp", action="store_true")
     args = parser.parse_args()
+    if not 0 <= args.horizontal_flip_probability <= 1:
+        parser.error("--horizontal-flip-probability must be between 0 and 1")
     if args.image_size < 1:
         parser.error("--image-size must be positive")
     if args.device == "cuda" and not torch.cuda.is_available():
@@ -236,6 +240,7 @@ def main():
     receipt = verify_export(args.data)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     model = train_network(args.device, args.epochs, image_size=(args.image_size, args.image_size),
+        horizontal_flip_probability=args.horizontal_flip_probability,
         image_folder_path=args.data, backbone=args.backbone,
         output_representation=args.output_representation, sky_width=args.sky_width,
         sky_height=args.sky_height, sky_sigma_deg=args.sky_sigma_deg,

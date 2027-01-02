@@ -1,3 +1,4 @@
+from itertools import islice
 from pathlib import Path
 
 import torch
@@ -106,34 +107,32 @@ class SunCompass:
         logits = model(x, preprocessed=True, return_logits=True)
         return model.sky.maps(logits.float().softmax(-1))[0].cpu().numpy()
 
-    def scan_predict(self, image: np.ndarray):
-        """
-        Predict the direction of the sun from an image.
-        Scan over the image left to right and top to bottom.
-        """
+    @torch.no_grad()
+    def scan_predict(self, image: np.ndarray, *, batch_size: int = 32):
+        """Median over historical crops. Call set_eval() to enable batched inference."""
         if self.preprocessing != "legacy":
             raise ValueError("Historical scan requires SunCompass(preprocessing='legacy')")
-        sub_images = []
-        for i in range(0, image.shape[1]-DEFAULT_CENTRE_CROP_SIZE, 20):
-            for j in range(0, image.shape[0]-DEFAULT_CENTRE_CROP_SIZE, 20):
-                sub_image = image[j:j+DEFAULT_CENTRE_CROP_SIZE, i:i+DEFAULT_CENTRE_CROP_SIZE]
-                sub_images.append(sub_image)
+        if batch_size < 1:
+            raise ValueError("batch_size must be positive")
+        size = DEFAULT_CENTRE_CROP_SIZE
+        height, width = image.shape[:2]
+        if min(height, width) <= size:
+            raise ValueError(f"Historical scan requires both dimensions larger than {size}")
+        crops = (
+            self.apply_transforms(image[y:y+size, x:x+size])
+            for x in range(0, width - size, 20)
+            for y in range(0, height - size, 20)
+        )
+        model = self.model
+        # Preserve per-crop BatchNorm statistics outside evaluation mode.
+        if model.training:
+            batch_size = 1
         predictions = []
-        for sub_image in sub_images:
-            prediction = self.predict(sub_image)
-            predictions.append(prediction)
-        preds = np.array(predictions)
+        while batch := list(islice(crops, batch_size)):
+            predictions.append(model(torch.cat(batch).to(self.device)))
+        # NumPy averages both central values for an even number of crops.
+        return np.median(torch.cat(predictions).cpu().numpy(), axis=0)
 
-        ## Uncomment to show the sub images
-        # import matplotlib.pyplot as plt
-        # for i in range(0, len(sub_images)):
-        #     plt.figure()
-        #     plt.imshow(sub_images[i])
-        #     plt.title(f"Prediction: {preds[i]}")
-        #     plt.show()
-
-        return np.median(preds, axis=0)
-    
     def apply_transforms(self, image: np.ndarray):
         # first make it a PIL image
         image_pil = Image.fromarray(image)
