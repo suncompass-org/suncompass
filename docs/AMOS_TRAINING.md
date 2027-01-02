@@ -125,3 +125,34 @@ The original AMOS import and preprocessing were checked on pilot packages of
 2006 and 2014 Camera 257 captures. The 2014 audit checked the native JPEGs
 and reference PNG geometry and passed 71 tests including CUDA contracts.
 That audit is independent of the later 50-epoch resolution comparison.
+
+## Fine-tuning DINOv3 ConvNeXt-Tiny
+
+ResNet-18 remains the default. Install the optional dependency from the repo
+and run on the same verified export for a backbone comparison.
+
+```sh
+pip install '.[dinov3]'
+python -m suncompass.train --data /path/to/run/dataset \
+  --backbone dinov3_convnext_tiny --image-size 612 --batch-size 4 \
+  --learning-rate 0.00001 --epochs 50 --output runs/dino.pth
+```
+
+The first run downloads [DINOv3 ConvNeXt-Tiny](https://huggingface.co/timm/convnext_tiny.dinov3_lvd1689m)
+via timm. Review the model card and license before distributing trained weights.
+The full encoder and a new two-output head train together on the existing
+ImageNet-normalized RGB letterboxes. The example learning rate and batch size
+are starting points. Use a side length of at least 32 pixels.
+
+The checkpoint contains the whole model. To initialize another run from it,
+keep the same backbone flag and add `--weights runs/dino.pth`. This starts a
+fresh optimizer. Inference detects the backbone from the state dictionary
+without downloading weights. Match the resolution in the training JSON.
+
+```python
+from suncompass import SunCompass
+
+compass = SunCompass(weights_path="runs/dino.pth", preprocessing="letterbox", image_size=612)
+compass.set_eval()
+# sun_f, sun_l = compass.predict(rgb_image)
+```

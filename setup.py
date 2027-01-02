@@ -12,6 +12,7 @@ setup(
     package_data={'': ['3_224_224_resnet_baseline_5_all.pth']},
     include_package_data=True,
     packages=find_packages(),
+    extras_require={"dinov3": ["timm>=1.0.32"]},
     install_requires=[
         'torch',
         'torchvision',
