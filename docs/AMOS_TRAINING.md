@@ -156,3 +156,46 @@ compass = SunCompass(weights_path="runs/dino.pth", preprocessing="letterbox", im
 compass.set_eval()
 # sun_f, sun_l = compass.predict(rgb_image)
 ```
+
+## Rectangular sky heatmaps
+
+Regression remains the default. For a daylight export, append
+`--output-representation sky_heatmap` to either backbone's training command.
+For example, to warm start from the DINO run above with a fresh linear head:
+
+```sh
+python -m suncompass.train --data /path/to/run/dataset \
+  --backbone dinov3_convnext_tiny --image-size 612 --batch-size 4 \
+  --learning-rate 0.00001 --epochs 50 --weights runs/dino.pth \
+  --output-representation sky_heatmap --sky-width 72 --sky-height 18 \
+  --sky-sigma-deg 5 --output runs/dino-sky.pth
+```
+
+Omit `--weights` for a fresh run from the pretrained encoder. When starting
+from a heatmap checkpoint, match its backbone and grid dimensions. The CLI
+records the representation, dimensions and smoothing width in the JSON sidecar.
+TensorBoard shows the input, target and prediction at step 1 and every 100
+steps. Each map is scaled to its own peak for display.
+
+Use the existing unnormalised horizontal labels. Training reconstructs the
+positive vertical component. The loader rejects negative training elevations
+when recorded in the export manifest. When metadata is absent, ensure all
+training frames are daylight since the CSV alone cannot identify night.
+Training uses cross-entropy against a spherical von Mises–Fisher kernel with
+concentration 1 / sigma² (sigma in radians), weighted by cell solid angle.
+
+```python
+from suncompass import SunCompass
+
+compass = SunCompass("runs/dino-sky.pth", preprocessing="letterbox", image_size=612)
+compass.set_eval()
+p = compass.predict_heatmap(rgb_image)  # [18, 72], sums to one over the entire map
+azimuth_mass = p.sum(axis=0)
+sun_f, sun_l = compass.predict(rgb_image)  # horizontal components of the mean vector
+```
+
+Rows run from zenith to horizon. Columns sweep clockwise from behind through
+left, forward and right to behind again. The first and last columns touch.
+The grid uses cell centres. The mean can cancel for opposing peaks, so inspect
+the map before interpreting a small horizontal vector as high elevation.
+Compare angular errors across runs, as cross-entropy and MSE have different scales.
